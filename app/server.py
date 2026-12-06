@@ -38,6 +38,10 @@ MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(80 * 1024 * 1024)))
 PARSE_TIMEOUT_SECONDS = int(os.getenv("PARSE_TIMEOUT_SECONDS", "120"))
 MAX_SESSIONS = int(os.getenv("MAX_SESSIONS", "500"))
 CLEANUP_INTERVAL_SECONDS = int(os.getenv("CLEANUP_INTERVAL_SECONDS", "3600"))
+EMPTY_SESSION_IDLE_SECONDS = 600
+
+# Requests that never touch session data: no session lookup, no cookie.
+SESSIONLESS_PATHS = {"/health", "/favicon.ico"}
 
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{24,96}$")
 
@@ -221,7 +225,10 @@ def load_persisted_summary(session_id: str) -> dict[str, Any] | None:
         return None
 
 
-def get_or_create_session(session_id: str) -> SessionState:
+def get_or_create_session(session_id: str, register: bool = True) -> SessionState:
+    # With register=False a session that holds no data is returned as a
+    # throwaway object and not kept in memory, so cookieless traffic (bots,
+    # health checks, floods) cannot grow the session table.
     with _sessions_lock:
         state = _sessions.get(session_id)
         if state:
@@ -237,7 +244,27 @@ def get_or_create_session(session_id: str) -> SessionState:
             state.message = "Logbook loaded for this browser session."
             state.source_filename = persisted.get("meta", {}).get("source_filename", "")
             state.summary = persisted
-        _sessions[session_id] = state
+        if persisted or register:
+            _sessions[session_id] = state
+        return state
+
+
+def register_session(state: SessionState) -> SessionState | None:
+    """Keep a session in memory for an upload. Returns None when at capacity."""
+    with _sessions_lock:
+        existing = _sessions.get(state.session_id)
+        if existing:
+            return existing
+        if len(_sessions) >= MAX_SESSIONS:
+            # Make room by dropping sessions that hold no logbook and have
+            # been idle for a while (abandoned or failed uploads).
+            idle_cutoff = now() - EMPTY_SESSION_IDLE_SECONDS
+            for session_id, other in list(_sessions.items()):
+                if other.summary is None and other.status in {"idle", "error"} and other.updated_at < idle_cutoff:
+                    _sessions.pop(session_id, None)
+            if len(_sessions) >= MAX_SESSIONS:
+                return None
+        _sessions[state.session_id] = state
         return state
 
 
@@ -298,19 +325,32 @@ async def lifespan(app: FastAPI):
     _cleanup_task.cancel()
 
 
-app = FastAPI(title="TL-Logbook-Dashboard", lifespan=lifespan)
+app = FastAPI(
+    title="TL-Logbook-Dashboard",
+    lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 @app.middleware("http")
 async def session_middleware(request: Request, call_next):
+    path = request.url.path
+    if path in SESSIONLESS_PATHS or path.startswith("/static/"):
+        response = await call_next(request)
+        for header, value in SECURITY_HEADERS.items():
+            response.headers.setdefault(header, value)
+        return response
+
     session_id = session_id_from_cookie(request.cookies.get(COOKIE_NAME))
     should_set_cookie = False
     if not session_id:
         session_id = new_session_id()
         should_set_cookie = True
 
-    request.state.session = get_or_create_session(session_id)
+    request.state.session = get_or_create_session(session_id, register=False)
     response = await call_next(request)
 
     for header, value in SECURITY_HEADERS.items():
@@ -491,6 +531,11 @@ async def upload_logbook(request: Request, file: UploadFile = File(...)) -> JSON
     if not session_path.exists() and await asyncio.to_thread(count_session_dirs) >= MAX_SESSIONS:
         raise HTTPException(status_code=429, detail="The server is at capacity. Try again later.")
 
+    registered = register_session(state)
+    if registered is None:
+        raise HTTPException(status_code=429, detail="The server is at capacity. Try again later.")
+    state = registered
+
     with state.lock:
         if state.status == "processing":
             raise HTTPException(status_code=409, detail="This session is already processing an upload.")
@@ -557,6 +602,10 @@ def reset_session(request: Request) -> dict[str, Any]:
         state.message = "Upload a FOCA logbook PDF to start."
         state.job_token = ""
         state.updated_at = now()
+
+    with _sessions_lock:
+        if _sessions.get(state.session_id) is state:
+            _sessions.pop(state.session_id, None)
 
     path = session_dir(state.session_id)
     if path.exists():
