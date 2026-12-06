@@ -1,6 +1,6 @@
-airportsdata==20260905
-fastapi==0.141.1
-pdfplumber==0.11.10
+airportsdata==20261126
+fastapi==0.165.0
+pdfplumber==0.11.11
 PyMuPDF==1.28.2
-python-multipart==0.0.32
-uvicorn[standard]==0.52.4
+python-multipart==0.0.34
+uvicorn[standard]==0.55.0
