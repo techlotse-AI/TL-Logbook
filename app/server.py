@@ -13,6 +13,8 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
+from contextlib import suppress
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -37,6 +39,7 @@ SESSION_TTL_SECONDS = int(os.getenv("SESSION_TTL_SECONDS", str(24 * 60 * 60)))
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(80 * 1024 * 1024)))
 PARSE_TIMEOUT_SECONDS = int(os.getenv("PARSE_TIMEOUT_SECONDS", "120"))
 MAX_SESSIONS = int(os.getenv("MAX_SESSIONS", "500"))
+MAX_CONCURRENT_PARSES = int(os.getenv("MAX_CONCURRENT_PARSES", "2"))
 CLEANUP_INTERVAL_SECONDS = int(os.getenv("CLEANUP_INTERVAL_SECONDS", "3600"))
 EMPTY_SESSION_IDLE_SECONDS = 600
 
@@ -89,6 +92,8 @@ class SessionState:
 
 _sessions: dict[str, SessionState] = {}
 _sessions_lock = threading.RLock()
+_parse_slots = threading.BoundedSemaphore(MAX_CONCURRENT_PARSES)
+_upload_slots = threading.BoundedSemaphore(MAX_CONCURRENT_PARSES)
 _cleanup_task: asyncio.Task | None = None
 
 
@@ -137,7 +142,7 @@ def session_id_from_cookie(value: str | None) -> str | None:
     if not value or "." not in value:
         return None
     session_id, _, signature = value.rpartition(".")
-    if not valid_session_id(session_id):
+    if not valid_session_id(session_id) or not re.fullmatch(r"[0-9a-f]{32}", signature):
         return None
     if not hmac.compare_digest(sign_session_id(session_id), signature):
         return None
@@ -149,8 +154,7 @@ def cookie_secure_flag(request: Request) -> bool:
         return True
     if COOKIE_SECURE == "false":
         return False
-    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
-    return proto == "https"
+    return request.url.scheme == "https"
 
 
 def session_dir(session_id: str) -> Path:
@@ -220,6 +224,8 @@ def load_persisted_summary(session_id: str) -> dict[str, Any] | None:
     if not path.exists():
         return None
     try:
+        if path.stat().st_mtime < now() - SESSION_TTL_SECONDS:
+            return None
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return None
@@ -231,6 +237,11 @@ def get_or_create_session(session_id: str, register: bool = True) -> SessionStat
     # health checks, floods) cannot grow the session table.
     with _sessions_lock:
         state = _sessions.get(session_id)
+        if state:
+            if state.summary is not None and state.status not in {"uploading", "processing"}:
+                if load_persisted_summary(session_id) is None:
+                    _sessions.pop(session_id, None)
+                    state = None
         if state:
             state.updated_at = now()
             return state
@@ -290,7 +301,7 @@ def cleanup_expired_sessions() -> None:
         for session_id, state in list(_sessions.items()):
             if state.updated_at >= cutoff:
                 continue
-            if state.status == "processing" and state.updated_at >= stuck_cutoff:
+            if state.status in {"uploading", "processing"} and state.updated_at >= stuck_cutoff:
                 continue
             _sessions.pop(session_id, None)
 
@@ -299,8 +310,15 @@ def cleanup_expired_sessions() -> None:
         if not path.is_dir() or not valid_session_id(path.name):
             continue
         try:
-            if path.stat().st_mtime < cutoff:
-                shutil.rmtree(path)
+            with _sessions_lock:
+                state = _sessions.get(path.name)
+                if state and state.status in {"uploading", "processing"}:
+                    continue
+                retained = path / "summary.json"
+                modified = retained.stat().st_mtime if retained.exists() else path.stat().st_mtime
+                if modified < cutoff:
+                    shutil.rmtree(path)
+                    _sessions.pop(path.name, None)
         except Exception:
             pass
 
@@ -323,6 +341,8 @@ async def lifespan(app: FastAPI):
     _cleanup_task = asyncio.create_task(_cleanup_loop())
     yield
     _cleanup_task.cancel()
+    with suppress(asyncio.CancelledError):
+        await _cleanup_task
 
 
 app = FastAPI(
@@ -351,10 +371,22 @@ async def session_middleware(request: Request, call_next):
         should_set_cookie = True
 
     request.state.session = get_or_create_session(session_id, register=False)
-    response = await call_next(request)
+    if request.method == "POST" and path == "/api/upload":
+        # Reserve capacity before FastAPI parses/spools multipart files.
+        if not _upload_slots.acquire(blocking=False):
+            response = JSONResponse({"detail": "Uploads are busy. Try again later."}, status_code=429)
+        else:
+            try:
+                response = await call_next(request)
+            finally:
+                _upload_slots.release()
+    else:
+        response = await call_next(request)
 
     for header, value in SECURITY_HEADERS.items():
         response.headers.setdefault(header, value)
+
+    response.headers["Cache-Control"] = "no-store"
 
     if should_set_cookie:
         response.set_cookie(
@@ -406,7 +438,8 @@ def dashboard(request: Request) -> dict[str, Any]:
 
 def run_parser_subprocess(state: SessionState, pdf_path: Path, out_path: Path, filename: str) -> None:
     # Parse in a disposable child process: a crafted PDF cannot pin this
-    # process's CPU past the timeout or reach other sessions' data on exploit.
+    # process's CPU past the timeout. It shares the container UID/filesystem;
+    # a subprocess is NOT a security boundary between sessions.
     command = [
         sys.executable,
         str(APP_DIR / "logbook_parser.py"),
@@ -434,7 +467,7 @@ def run_parser_subprocess(state: SessionState, pdf_path: Path, out_path: Path, f
     killer = threading.Timer(PARSE_TIMEOUT_SECONDS, kill_on_timeout)
     killer.start()
     user_error = ""
-    diagnostics: list[str] = []
+    diagnostics: deque[str] = deque(maxlen=10)
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
@@ -462,9 +495,9 @@ def run_parser_subprocess(state: SessionState, pdf_path: Path, out_path: Path, f
     if timed_out.is_set():
         raise ParseError("Parsing took too long and was stopped. Try a smaller export.")
     if returncode == 3:
-        raise ParseError(user_error or GENERIC_PARSE_ERROR)
+        raise ParseError(GENERIC_PARSE_ERROR)
     if returncode != 0:
-        logger.error("Parser subprocess failed (rc=%s): %s", returncode, " | ".join(diagnostics[-10:]))
+        logger.error("Parser subprocess failed (rc=%s)", returncode)
         raise RuntimeError(f"Parser subprocess exited with code {returncode}")
 
 
@@ -478,11 +511,10 @@ def process_upload(session_id: str, token: str, pdf_path: Path, filename: str) -
         summary = json.loads(out_path.read_text(encoding="utf-8"))
 
         set_state(state, status="processing", step="Building analytics", progress=82, message="Calculating routes, PIC XC, aircraft, and registrations.")
-        summary_path(session_id).write_text(json.dumps(summary, ensure_ascii=False), encoding="utf-8")
-
         with state.lock:
             if state.job_token != token:
                 return
+            out_path.replace(summary_path(session_id))
             state.summary = summary
             state.source_filename = filename
             state.status = "ready"
@@ -517,6 +549,7 @@ def process_upload(session_id: str, token: str, pdf_path: Path, filename: str) -
             pdf_path.parent.rmdir()
         except OSError:
             pass
+        _parse_slots.release()
 
 
 @app.post("/api/upload")
@@ -537,8 +570,10 @@ async def upload_logbook(request: Request, file: UploadFile = File(...)) -> JSON
     state = registered
 
     with state.lock:
-        if state.status == "processing":
+        if state.status in {"uploading", "processing"}:
             raise HTTPException(status_code=409, detail="This session is already processing an upload.")
+        if not _parse_slots.acquire(blocking=False):
+            raise HTTPException(status_code=429, detail="The parser is busy. Try again later.")
         token = secrets.token_hex(16)
         state.job_token = token
         state.status = "uploading"
@@ -547,12 +582,12 @@ async def upload_logbook(request: Request, file: UploadFile = File(...)) -> JSON
         state.message = "Receiving PDF."
         state.updated_at = now()
 
-    session_path.mkdir(parents=True, exist_ok=True)
     tmp_path = session_path / f"{token}.uploading.pdf"
 
     total = 0
     first_chunk = b""
     try:
+        session_path.mkdir(parents=True, exist_ok=True)
         handle = await asyncio.to_thread(tmp_path.open, "wb")
         try:
             while True:
@@ -567,23 +602,22 @@ async def upload_logbook(request: Request, file: UploadFile = File(...)) -> JSON
                 await asyncio.to_thread(handle.write, chunk)
         finally:
             await asyncio.to_thread(handle.close)
-    except Exception:
-        try:
-            if tmp_path.exists():
-                tmp_path.unlink()
-        finally:
-            raise
+        if total < 512 or not first_chunk.startswith(b"%PDF-"):
+            raise HTTPException(status_code=400, detail="The uploaded file does not look like a valid PDF.")
 
-    if total < 512 or b"%PDF" not in first_chunk:
-        try:
-            tmp_path.unlink()
-        except Exception:
-            pass
-        raise HTTPException(status_code=400, detail="The uploaded file does not look like a valid PDF.")
-
-    set_state(state, status="processing", step="Queued", progress=20, message="Starting parser.", source_filename=filename)
-    thread = threading.Thread(target=process_upload, args=(state.session_id, token, tmp_path, filename), daemon=True)
-    thread.start()
+        set_state(state, status="processing", step="Queued", progress=20, message="Starting parser.", source_filename=filename)
+        thread = threading.Thread(target=process_upload, args=(state.session_id, token, tmp_path, filename), daemon=True)
+        thread.start()
+    except BaseException:
+        with suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        with suppress(OSError):
+            session_path.rmdir()
+        set_state(state, status="error", step="Error", message="Upload failed. Try again.")
+        _parse_slots.release()
+        raise
+    finally:
+        await file.close()
 
     return JSONResponse({"status": "ok", "message": "Upload received.", "bytes": total})
 
@@ -592,7 +626,7 @@ async def upload_logbook(request: Request, file: UploadFile = File(...)) -> JSON
 def reset_session(request: Request) -> dict[str, Any]:
     state: SessionState = request.state.session
     with state.lock:
-        if state.status == "processing":
+        if state.status in {"uploading", "processing"}:
             raise HTTPException(status_code=409, detail="Wait for the current upload to finish before clearing the session.")
         state.summary = None
         state.source_filename = ""
@@ -602,12 +636,9 @@ def reset_session(request: Request) -> dict[str, Any]:
         state.message = "Upload a FOCA logbook PDF to start."
         state.job_token = ""
         state.updated_at = now()
-
-    with _sessions_lock:
-        if _sessions.get(state.session_id) is state:
-            _sessions.pop(state.session_id, None)
-
-    path = session_dir(state.session_id)
-    if path.exists():
-        shutil.rmtree(path)
+        # Keep the canonical state object so a concurrent request cannot
+        # register a second state/lock while reset removes the old files.
+        path = session_dir(state.session_id)
+        if path.exists():
+            shutil.rmtree(path)
     return {"status": "ok"}

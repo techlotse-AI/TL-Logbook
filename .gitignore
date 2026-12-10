@@ -3,6 +3,7 @@ data/
 .test-data*/
 .codex_deps/
 .verify/
+.pytest_cache/
 .env
 
 # python

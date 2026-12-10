@@ -39,9 +39,9 @@
 
       <section class="legal-section">
         <h2>Privacy Notice</h2>
-        <p>Uploaded logbook PDFs may contain personal data, flight history, aircraft registrations, instructor names, airport usage, and other sensitive aviation information. The application stores uploaded PDFs and generated summaries only inside a server-side browser session directory for the configured session lifetime.</p>
+        <p>Uploaded logbook PDFs may contain personal data, flight history, aircraft registrations, instructor names, airport usage, and other sensitive aviation information. PDFs are deleted after processing, including failed processing. Only the derived summary is retained in a server-side browser session directory.</p>
         <ul>
-          <li>Default retention: 24 hours, controlled by <code>SESSION_TTL_SECONDS</code>.</li>
+          <li>Summaries stop being served 24 hours after processing by default, controlled by <code>SESSION_TTL_SECONDS</code>. Physical deletion runs hourly and at startup; data on a stopped host remains until it starts or an operator removes it.</li>
           <li>Users can clear their active session from the dashboard.</li>
           <li>No account system, analytics tracking, advertising tracking, or marketing cookies are included by default.</li>
           <li>Logbook data is processed to display dashboard metrics, charts, tables, airports, and routes.</li>

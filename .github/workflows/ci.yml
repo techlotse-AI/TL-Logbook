@@ -1,0 +1,214 @@
+name: Production CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-ci-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE_NAME: techlotse/tl-logbook-dashboard
+  TRIVY_DISABLE_VEX_NOTICE: "true"
+
+jobs:
+  validate:
+    name: Validate (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      APP_IMAGE: tl-logbook:test
+      WEB_IMAGE: tl-logbook:web
+      HOST_BIND_IP: 127.0.0.1
+      HOST_PORT: "18082"
+      COMPOSE_PROJECT_NAME: gs01-ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build production image once
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: ./app
+          load: true
+          pull: true
+          no-cache: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          platforms: linux/${{ matrix.arch }}
+          tags: tl-logbook:test
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+      - name: Regression tests and source security
+        run: |
+          node --test tests/js.test.cjs
+          docker build -f tests/Dockerfile -t tl-logbook:tests .
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 tl-logbook:tests
+          docker run --rm --network none tl-logbook:tests bandit -r /app -ll
+          docker run --rm tl-logbook:tests pip-audit --progress-spinner off
+      - name: Build patched unprivileged Nginx
+        run: docker build --pull --no-cache -t tl-logbook:web nginx
+      - name: Compose validation and HTTP smoke test
+        run: |
+          docker compose -f docker-compose.yml -f compose.test.yml config --quiet
+          docker compose -f docker-compose.yml -f compose.test.yml up -d --wait app web
+          docker compose -f docker-compose.yml -f compose.test.yml run --rm smoke
+      - name: Scan repository dependencies and secrets
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret
+          exit-code: "1"
+          ignore-unfixed: false
+      - name: Scan production Dockerfile configuration
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: app
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - name: Scan exact application image
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: tl-logbook:test
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: "1"
+      - name: Scan Nginx Dockerfile configuration
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: nginx
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - name: Scan Nginx image
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: tl-logbook:web
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: "1"
+      - name: Generate application SBOM
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: tl-logbook:test
+          format: cyclonedx
+          output: sbom-${{ matrix.arch }}.cdx.json
+          exit-code: "0"
+      - name: Generate Nginx SBOM
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: tl-logbook:web
+          format: cyclonedx
+          output: sbom-nginx-${{ matrix.arch }}.cdx.json
+          exit-code: "0"
+      - name: Generate complete Nginx vulnerability report
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: tl-logbook:web
+          scanners: vuln
+          format: json
+          output: vulnerabilities-nginx-${{ matrix.arch }}.json
+          exit-code: "0"
+      - name: Generate complete application vulnerability report
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: tl-logbook:test
+          scanners: vuln
+          format: json
+          output: vulnerabilities-${{ matrix.arch }}.json
+          exit-code: "0"
+      - name: Upload security evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-${{ matrix.arch }}
+          path: |
+            sbom-*.cdx.json
+            vulnerabilities-*.json
+          retention-days: 30
+          if-no-files-found: error
+      - name: Save validated image
+        run: |
+          docker save tl-logbook:test -o image-${{ matrix.arch }}.tar
+          docker save tl-logbook:web -o web-${{ matrix.arch }}.tar
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: |
+            image-${{ matrix.arch }}.tar
+            web-${{ matrix.arch }}.tar
+          retention-days: 3
+          compression-level: 0
+      - name: Container diagnostics
+        if: failure()
+        run: docker compose -f docker-compose.yml -f compose.test.yml logs --tail 100
+      - name: Remove disposable test stack
+        if: always()
+        run: docker compose -f docker-compose.yml -f compose.test.yml down --volumes
+
+  publish:
+    name: Publish validated images
+    needs: validate
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: image-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Push saved images and promote manifest
+        env:
+          BUILD_TAG: sha-${{ github.sha }}-run-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            docker load -i "image-$arch.tar"
+            docker tag tl-logbook:test "$IMAGE_NAME:$BUILD_TAG-$arch"
+            docker push "$IMAGE_NAME:$BUILD_TAG-$arch"
+            docker image rm tl-logbook:test
+            docker load -i "web-$arch.tar"
+            docker tag tl-logbook:web "$IMAGE_NAME:$BUILD_TAG-nginx-$arch"
+            docker push "$IMAGE_NAME:$BUILD_TAG-nginx-$arch"
+            docker image rm tl-logbook:web
+          done
+          docker buildx imagetools create             --tag "$IMAGE_NAME:$BUILD_TAG"             --tag "$IMAGE_NAME:stable"             --tag "$IMAGE_NAME:latest"             "$IMAGE_NAME:$BUILD_TAG-amd64" "$IMAGE_NAME:$BUILD_TAG-arm64"
+          docker buildx imagetools create --tag "$IMAGE_NAME:$BUILD_TAG-nginx" --tag "$IMAGE_NAME:nginx-stable" "$IMAGE_NAME:$BUILD_TAG-nginx-amd64" "$IMAGE_NAME:$BUILD_TAG-nginx-arm64"
+          docker buildx imagetools inspect "$IMAGE_NAME:$BUILD_TAG" | tee image-digest.txt
+          docker buildx imagetools inspect "$IMAGE_NAME:$BUILD_TAG-nginx" | tee -a image-digest.txt
+          cat image-digest.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: published-image-digest
+          path: image-digest.txt
+          retention-days: 90

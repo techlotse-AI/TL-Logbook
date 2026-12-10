@@ -1,0 +1,18 @@
+# Only disposable local/CI tests. Production uses docker-compose.yml alone.
+services:
+  app:
+    environment:
+      COOKIE_SECURE: "false"
+      CLEANUP_INTERVAL_SECONDS: 60
+  smoke:
+    image: tl-logbook:tests
+    profiles: [test]
+    command: [python, /tests/smoke.py]
+    environment:
+      SMOKE_BASE_URL: http://web:8080
+    networks: [frontend]
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,noexec,nosuid,nodev,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
