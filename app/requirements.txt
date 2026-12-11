@@ -1,4 +1,4 @@
-airportsdata==20261126
+airportsdata==20261207
 fastapi==0.165.0
 pdfplumber==0.11.11
 PyMuPDF==1.28.2
