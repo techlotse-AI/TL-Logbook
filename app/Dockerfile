@@ -8,9 +8,10 @@ RUN pip install --no-cache-dir --no-compile --only-binary=:all: -r requirements.
 # Install whole Debian library payloads together with their matching control
 # records for Trivy's distroless dpkg scanner.
 RUN apt-get update \
-    && apt-get download libbz2-1.0 libffi8 liblzma5 \
+    && apt-get install -y --no-install-recommends --download-only --reinstall libbz2-1.0 libffi8 liblzma5 \
     && mkdir -p /runtime/var/lib/dpkg/status.d \
-    && for deb in ./*.deb; do \
+    && cd /var/cache/apt/archives \
+    && for deb in libbz2-1.0_*.deb libffi8_*.deb liblzma5_*.deb; do \
          pkg="$(dpkg-deb -f "$deb" Package)" && \
          dpkg-deb -x "$deb" /runtime && \
          dpkg-deb -f "$deb" > "/runtime/var/lib/dpkg/status.d/$pkg" || exit 1; \
