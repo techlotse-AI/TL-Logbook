@@ -63,3 +63,20 @@ def test_airport_and_cross_country_helpers():
     assert parser.is_cross_country("cross-country")
     assert not parser.is_cross_country("local circuits")
     assert parser.great_circle_nm(0, 0, 0, 1) == pytest.approx(60.04, rel=0.01)
+
+
+def test_pdfplumber_fallback_reads_ruled_table(tmp_path, monkeypatch):
+    path = tmp_path / "ruled.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page(width=900, height=200)
+        for col in range(30):
+            x = 10 + col * 30
+            page.draw_line((x, 20), (x, 80))
+        for y in (20, 40, 60, 80):
+            page.draw_line((10, y), (880, y))
+        for col, text in {0: "15", 1: "6", 2: "LSZH", 3: "LSGG", 4: "C172", 11: "1", 12: "30"}.items():
+            page.insert_text((12 + col * 30, 54), text, fontsize=7)
+        doc.save(path)
+    monkeypatch.setattr(parser, "parse_logbook_fast", lambda *args, **kwargs: ([], ""))
+    flights, _ = parser.parse_logbook(path)
+    assert [(f.dep_code, f.arr_code, f.total_minutes) for f in flights] == [("LSZH", "LSGG", 90)]

@@ -157,7 +157,7 @@ No existing cloud data requires migration for this fresh deployment.
 
 ## Updates and rollback
 
-Weekly CI refreshes base images and runs all gates. Do not add Watchtower.
+Weekly CI refreshes both Debian runtime inputs, Python wheels and the Nginx base, then runs all gates on each architecture. Review the scan reports, inventory check and image sizes in the two security artifacts before promoting a new digest pair. A failed scheduled job needs investigation even when the older stable tags still serve traffic. Do not add Watchtower.
 Initially keep Auto Update OFF. After successful deployment and recovery tests:
 - To follow validated app releases, set APP_IMAGE to `:stable`, keep Nginx pinned
   to a tested digest, and enable Poll for Updates.

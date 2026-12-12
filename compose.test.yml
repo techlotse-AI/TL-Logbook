@@ -5,7 +5,7 @@ services:
       COOKIE_SECURE: "false"
       CLEANUP_INTERVAL_SECONDS: 60
   smoke:
-    image: tl-logbook:tests
+    image: ${TEST_IMAGE:-tl-logbook:tests}
     profiles: [test]
     command: [python, /tests/smoke.py]
     environment:

@@ -1,5 +1,45 @@
 # GS01-01 security and validation review
 
+## R1 container remediation, 2026-12-12
+
+Both native jobs in the [baseline run](https://github.com/techlotse-AI/TL-Logbook/actions/runs/48637842127) passed application and Compose tests and failed the application image scan. Both security archives were checksum-verified. Each app had 47 HIGH findings, 0 CRITICAL, 55 MEDIUM, 68 LOW and 18 UNKNOWN. The two architectures shared 11 unique HIGH CVEs. Each proxy had zero findings. The application build manifests recorded 120,760,268 compressed layer bytes on amd64 and 119,981,432 on arm64.
+
+### Runtime decision
+
+| Option | Compatibility and operational trade-off |
+| --- | --- |
+| Upgrade or prune Python slim | The baseline already upgraded Debian. Removing essential login, mount and Perl packages in place would leave a fragile package-managed system. |
+| Copy a virtual environment into another slim image | Keeps the wheel ABI and omits build tools, but retains the base OS packages responsible for the gate failure. |
+| Python on Alpine | Smaller OS with Trivy apk coverage. PyMuPDF documents the lack of arm64 musl wheels and known source-build failures. Maintaining a second PDF toolchain adds risk. [Wheel support](https://pymupdf.readthedocs.io/en/latest/installation.html) |
+| Standard distroless Python | The inspected Debian 13 image supplies Python 3.13.5 and still includes SQLite, ncurses and libuuid. |
+| Maintained hardened Python | Docker Hardened Images provide a glibc runtime but the registry required authentication during evaluation. Chainguard's public latest tag supported both architectures but would introduce a new distribution and interpreter lifecycle. [Docker's Python guide](https://hub.docker.com/hardened-images/catalog/dhi/python/guides) |
+| **Selected** | Build official CPython 3.14 and application wheels from the same Debian 13 environment as before. Ship the interpreter and its installed distributions on the maintained distroless Debian 13 C++ base. Add three whole Debian runtime libraries for bzip2, ctypes and lzma with their original package records. Both architectures use the same recipe. [Distroless](https://github.com/GoogleContainerTools/distroless) |
+
+The final image runs as UID/GID 10001 with the same session volume permissions. It has no shell or package manager. Installations use binary wheels only. The inventory check loads every retained CPython shared extension and checks every installed Python distribution/version and Debian package name against the full scan and CycloneDX SBOM. Trivy identified 17 Debian packages and 31 Python distributions on local amd64. The prior slim image had 87 and 31 respectively. An OS/PyPI inventory cannot certify every library compiled into CPython or a binary wheel. Track interpreter patch releases and the upstream MuPDF, PDFium and Pillow wheels.
+
+### Disposition of the baseline HIGH findings
+
+Each row below names the vulnerable facility and its application use. Debian trixie supplied no fixed version for any of the 11 findings at review time. Each affected binary package listed in the historical table below is excluded from the assembled runtime, including the optional CPython bindings where applicable. No reachability judgment bypasses the gate.
+
+| Advisory | Runtime requirement and reachability | Vendor status |
+| --- | --- | --- |
+| CVE-2025-69720 | The application never invokes infocmp or opens a terminal UI. Omit ncurses and the curses/readline extensions. | [Debian ncurses](https://security-tracker.debian.org/tracker/CVE-2025-69720) |
+| CVE-2026-119373, CVE-2026-119374 | SQLite FTS5 query/index processing. Sessions use files and in-memory state. No database or FTS input path. Omit SQLite and its binding. | [Debian sqlite3](https://security-tracker.debian.org/tracker/source-package/sqlite3) |
+| CVE-2026-119379 | SQLite changeset processing. Neither parser nor session handler consumes SQLite changesets. Same removal. | [Debian sqlite3](https://security-tracker.debian.org/tracker/source-package/sqlite3) |
+| CVE-2026-16742 | systemd-homed manages local logins. Uvicorn starts directly under the Compose init process. No homed service or device-management dependency. | [Debian systemd](https://security-tracker.debian.org/tracker/CVE-2026-16742) |
+| CVE-2026-54369 | libacl pathname ACL functions. The service uses ordinary file ownership and mode bits and never edits POSIX ACLs. | [Debian acl](https://security-tracker.debian.org/tracker/CVE-2026-54369) |
+| CVE-2026-76642, CVE-2026-78409, CVE-2026-78410 | Mount helper hooks, subdirectory mounts and bind-mount operations. Docker establishes the service mounts outside the application. Neither service invokes these operations. | [Debian util-linux](https://security-tracker.debian.org/tracker/source-package/util-linux) |
+| CVE-2026-78408 | Namespace/cgroup operations in nsenter. No request or parser path launches nsenter. All nine util-linux binaries/libraries are omitted for these four CVEs. Python retains random UUID support without libuuid. | [Debian util-linux](https://security-tracker.debian.org/tracker/source-package/util-linux) |
+| CVE-2026-9538 | Perl Archive::Tar. Uploads go to Python PDF parsers. Neither Perl nor tar extraction is required. Debian deferred a stable fix. | [Debian Perl](https://security-tracker.debian.org/tracker/CVE-2026-9538) |
+
+### Isolation and maintenance
+
+The native parser still shares UID 10001, the session signing secret and the session volume with the server. A subprocess timeout, dropped capabilities, a read-only root and container-wide limits bound some failure modes. They cannot isolate one session's files after native code compromise. A separate worker with private per-job input/output, no session volume and independent resource limits would provide that boundary. It adds an IPC protocol, cancellation, cleanup and recovery. Adding only a second container with the same volume would leave the core exposure. Retain the current model for an owner-reviewed limited audience. Reassess the worker before anonymous public intake.
+
+The Monday 03:23 UTC rebuild pulls fresh base tags and reinstalls dependencies without the application build cache. Review failures and Dependabot updates for the two Dockerfiles and Python requirements. Check both native artifacts after every build. The publish job checks the two image archive checksums from each run, loads the saved images and assembles both manifests after the full matrix succeeds on main. Pin the resulting pair of manifest digests in production.
+
+## Historical review, 2026-12-10
+
 Review date: 2026-12-10. Baseline commit: `26ae70c23ec82ce1b679e0a37e01877ef72962d3`.
 Repository: `techlotse-AI/TL-Logbook` (confirmed owner/name; the old local remote redirects here).
 Project `sources/AGENT.md` was read as reference and left unchanged. No repository

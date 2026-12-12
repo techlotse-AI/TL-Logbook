@@ -2,6 +2,7 @@
 import os
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -22,18 +23,30 @@ with httpx.Client(base_url=base, timeout=15) as first, httpx.Client(base_url=bas
     with tempfile.TemporaryDirectory() as folder:
         pdf = Path(folder) / "synthetic.pdf"
         synthetic_pdf(pdf)
-        response = first.post("/api/upload", files={"file": ("synthetic.pdf", pdf.read_bytes(), "application/pdf")})
+        payload = pdf.read_bytes()
+
+    def upload(client, filename):
+        response = client.post("/api/upload", files={"file": (filename, payload, "application/pdf")})
         assert response.status_code == 200, response.text
-    for _ in range(100):
-        status = first.get("/api/status").json()
-        if status["status"] in {"ready", "error"}:
-            break
-        time.sleep(0.1)
-    assert status["status"] == "ready", status
-    summary = first.get("/api/dashboard").json()
-    assert summary["totals"]["total_minutes"] == 90, summary
+        for _ in range(150):
+            status = client.get("/api/status").json()
+            if status["status"] in {"ready", "error"}:
+                break
+            time.sleep(0.1)
+        assert status["status"] == "ready", status
+        summary = client.get("/api/dashboard").json()
+        assert summary["totals"]["total_minutes"] == 90, summary
+        assert summary["meta"]["source_filename"] == filename, summary
+
+    with httpx.Client(base_url=base, timeout=15) as third, ThreadPoolExecutor(max_workers=2) as pool:
+        third.get("/").raise_for_status()
+        one = pool.submit(upload, first, "first.pdf")
+        two = pool.submit(upload, third, "third.pdf")
+        one.result()
+        two.result()
+        assert first.post("/api/reset").status_code == 200
+        assert third.get("/api/dashboard").json()["meta"]["source_filename"] == "third.pdf"
     assert second.get("/api/dashboard").json()["meta"]["is_empty"]
-    assert first.post("/api/reset").status_code == 200
     assert first.get("/api/dashboard").json()["meta"]["is_empty"]
     response = first.post("/api/upload", files={"file": ("bad.pdf", b"bad" * 200, "application/pdf")})
     assert response.status_code == 400
