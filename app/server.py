@@ -238,10 +238,16 @@ def get_or_create_session(session_id: str, register: bool = True) -> SessionStat
     with _sessions_lock:
         state = _sessions.get(session_id)
         if state:
-            if state.summary is not None and state.status not in {"uploading", "processing"}:
-                if load_persisted_summary(session_id) is None:
-                    _sessions.pop(session_id, None)
-                    state = None
+            with state.lock:
+                if state.summary is not None and load_persisted_summary(session_id) is None:
+                    state.summary = None
+                    if state.status not in {"uploading", "processing"}:
+                        state.source_filename = ""
+                        state.status = "idle"
+                        state.step = "Waiting"
+                        state.progress = 0
+                        state.message = "Upload a FOCA logbook PDF to start."
+                        state.job_token = ""
         if state:
             state.updated_at = now()
             return state
