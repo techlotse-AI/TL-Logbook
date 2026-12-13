@@ -172,7 +172,7 @@ def test_parser_failure_is_generic_and_cleans_up(client, monkeypatch):
 
 
 def test_subprocess_timeout(client, tmp_path, monkeypatch):
-    script = tmp_path / "logbook_parser.py"
+    script = tmp_path / "parser_client.py"
     script.write_text("import time; time.sleep(30)")
     monkeypatch.setattr(server, "APP_DIR", tmp_path)
     monkeypatch.setattr(server, "PARSE_TIMEOUT_SECONDS", 0.1)

@@ -16,7 +16,7 @@ RUN apt-get update \
          dpkg-deb -x "$deb" /runtime && \
          dpkg-deb -f "$deb" > "/runtime/var/lib/dpkg/status.d/$pkg" || exit 1; \
        done \
-    && install -d -m 0700 -o 10001 -g 10001 /runtime/data
+    && install -d -m 0700 -o 10001 -g 10001 /runtime/data /runtime/run/logbook
 
 # Omit optional interactive terminal and database extensions and the pip
 # bootstrap wheel. uuid.uuid4 uses the stdlib OS randomness implementation.
@@ -41,7 +41,7 @@ COPY --from=build /usr/local/bin/python3.14 /usr/local/bin/python
 COPY --from=build /usr/local/lib/libpython3.14.so.1.0 /usr/local/lib/
 COPY --from=build /usr/local/lib/python3.14 /usr/local/lib/python3.14
 WORKDIR /app
-COPY server.py logbook_parser.py ./
+COPY server.py logbook_parser.py parser_client.py parser_worker.py ./
 COPY static/ ./static/
 EXPOSE 8000
 USER 10001:10001

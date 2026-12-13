@@ -1,5 +1,21 @@
 # GS01-01 security and validation review
 
+## v1.4.0 isolation and release
+
+Compose runs the native parser in its own PID and network namespaces with networking
+disabled, a read-only root, dropped capabilities and separate CPU, memory and PID
+limits. The API mounts the parser socket read-only. Only the API mounts session data.
+File paths, signing keys and original filenames stay in the API container. The worker
+starts a disposable process for each job, bounds its input and lifetime and uses
+anonymous tmpfs files. A compromised worker could disrupt parsing or affect jobs
+submitted to that worker. Recreate it from the validated image after suspected compromise.
+Public access, edge TLS, backups and host acceptance remain deployment decisions.
+
+The release uses the app image for both API and parser and the paired Nginx image.
+Both native validations include concurrent uploads through the real worker and a
+check of its effective mounts, user, read-only root and network mode. A version
+change on main releases the published manifests after both native jobs pass.
+
 ## R1 container remediation, 2026-12-12
 
 Both native jobs in the [baseline run](https://github.com/techlotse-AI/TL-Logbook/actions/runs/48637842127) passed application and Compose tests and failed the application image scan. Both security archives were checksum-verified. Each app had 47 HIGH findings, 0 CRITICAL, 55 MEDIUM, 68 LOW and 18 UNKNOWN. The two architectures shared 11 unique HIGH CVEs. Each proxy had zero findings. The application build manifests recorded 120,760,268 compressed layer bytes on amd64 and 119,981,432 on arm64.

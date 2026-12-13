@@ -12,7 +12,34 @@ x-security: &security
       max-file: "3"
 
 services:
+  parser:
+    <<: *security
+    image: ${APP_IMAGE:-techlotse/tl-logbook-dashboard:stable}
+    command: [python, /app/parser_worker.py]
+    init: true
+    network_mode: none
+    environment:
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-83886080}
+      MAX_CONCURRENT_PARSES: ${MAX_CONCURRENT_PARSES:-2}
+      PARSE_TIMEOUT_SECONDS: ${PARSE_TIMEOUT_SECONDS:-120}
+    tmpfs:
+      - /tmp:size=256m,noexec,nosuid,nodev,mode=1777
+    volumes:
+      - parser-socket:/run/logbook
+    pids_limit: 64
+    mem_limit: 768m
+    cpus: 1.0
+    healthcheck:
+      test: [CMD, python, /app/parser_worker.py, health]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
   app:
+    depends_on:
+      parser:
+        condition: service_healthy
     <<: *security
     image: ${APP_IMAGE:-techlotse/tl-logbook-dashboard:stable}
     init: true
@@ -32,6 +59,7 @@ services:
     cpus: 1.0
     volumes:
       - session-data:/data
+      - parser-socket:/run/logbook:ro
     networks: [backend]
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).read()"]
@@ -73,3 +101,4 @@ networks:
 
 volumes:
   session-data: {}
+  parser-socket: {}

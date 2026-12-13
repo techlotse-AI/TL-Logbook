@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased — GS01-01
+## v1.4.0 - 2026-12-13
+
+- Move native PDF parsing into an offline, non-root Compose service. The API streams uploads over a Unix socket and retains exclusive access to the session volume and signing key.
+- Ship CPython 3.14 on a Debian distroless runtime. Check the operating system and Python inventory against scans and SBOMs on both native architectures.
+- Publish versioned app/worker and Nginx image tags and a GitHub release with immutable digests after main passes validation.
 
 - Serialize per-session uploads/reset; bound global parser and multipart intake concurrency; clean failed uploads and write summaries atomically.
 - Enforce persisted summary expiry on access, protect active uploads during cleanup, force Secure production cookies, and prevent caching personalized responses.
