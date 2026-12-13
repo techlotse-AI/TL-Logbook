@@ -50,7 +50,7 @@ async function getJson(url, options = {}) {
   if (!response.ok) {
     let detail = "";
     try {
-      detail = (await response.json()).detail || "";
+      detail = (await response.clone().json()).detail || "";
     } catch {
       detail = await response.text();
     }

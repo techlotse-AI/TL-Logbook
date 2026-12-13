@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — GS01-01
+
+- Serialize per-session uploads/reset; bound global parser and multipart intake concurrency; clean failed uploads and write summaries atomically.
+- Enforce persisted summary expiry on access, protect active uploads during cleanup, force Secure production cookies, and prevent caching personalized responses.
+- Add synthetic PDF/API/JavaScript regression tests and full Compose HTTP smoke tests.
+- Replace split monthly publishing/scanning with gated weekly multi-architecture CI, source/dependency/secret/image scans, SBOMs, and publication of the exact saved validated images.
+- Harden both containers, retain Nginx upload controls, trust only NPM-ext, and move to the maintained nginx Docker Hub namespace.
+- Document Git-backed Komodo deployment, Cloudflare/NPM configuration, privacy-aware backup, update and rollback procedures. Production deployment remains an operator action.
+
 ## v1.3.0 - 2026-09-14
 
 Security and hardening release — closes all 2026-07-18 audit findings (#17-#24).

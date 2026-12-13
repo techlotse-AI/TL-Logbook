@@ -1,190 +1,134 @@
-# TL-Logbook-Dashboard
+# TL-Logbook
 
-[![Container Build](https://github.com/techlotse-AI/TL-Logbook/actions/workflows/dockerhub-monthly.yml/badge.svg)](https://github.com/techlotse-AI/TL-Logbook/actions/workflows/dockerhub-monthly.yml)
-[![Security Scan](https://github.com/techlotse-AI/TL-Logbook/actions/workflows/security-scan.yml/badge.svg)](https://github.com/techlotse-AI/TL-Logbook/actions/workflows/security-scan.yml)
-[![Latest Version](https://img.shields.io/badge/latest-v1.3.0-00D1C7)](https://github.com/techlotse-AI/TL-Logbook/releases/latest)
-[![Docker Hub](https://img.shields.io/badge/docker-techlotse%2Ftl--logbook--dashboard-2496ED?logo=docker)](https://hub.docker.com/r/techlotse/tl-logbook-dashboard)
+[![Production CI](https://github.com/techlotse-AI/TL-Logbook/actions/workflows/ci.yml/badge.svg)](https://github.com/techlotse-AI/TL-Logbook/actions/workflows/ci.yml)
 
-Dark-mode FOCA logbook dashboard for uploaded PDF exports.
+A FastAPI dashboard for FOCA PDF logbook exports: flight-time totals, aircraft,
+PIC, dual and XC analysis, airport maps, routes and recent flights. One signed
+browser-session cookie selects each user's server-side summary. There are no
+accounts or shared logbooks.
 
-TL-Logbook-Dashboard parses a FOCA paper logbook export and shows:
-
-- Zoomable world map with airports and flown routes
-- Total, PIC, dual, XC, and PIC XC time
-- Aircraft type and registration breakdowns
-- PIC-name, monthly, airport, route, and recent-flight tables
-- Per-browser-session upload isolation for simultaneous users
-
-This is a personal analytics tool only. It is not for operational aviation, licensing, legal records, currency, recency, insurance, or regulatory use.
-
-## Usage Guide
-
-End-user instructions live in the Techlotse blog post:
-
-[Using TL-Logbook-Dashboard](https://techlotse.cloud/tl-logbook-dashboard-usage/)
-
-The Ghost-ready post draft is included in [docs/ghost-blog-post-tl-logbook-dashboard-v1.md](docs/ghost-blog-post-tl-logbook-dashboard-v1.md).
-
-## Quick Start
-
-```bash
-docker compose up -d
-```
-
-Open:
-
-```text
-http://localhost:8082
-```
-
-Upload a FOCA PDF from the page. Each browser session gets its own private server-side session, so simultaneous users only see the logbook uploaded in their own active session.
+This is a personal analytics tool, never an operational aviation, licensing,
+currency, legal-record or safety decision tool. Compare results with the original.
 
 ## Deployment
 
-### Source Deployment
+The production target is TLHPVSERV01, Ubuntu 24.04, at
+`192.168.111.11:8082`. The public hostname is
+`logbook.techlotse.cloud`, through the existing Cloudflare Tunnel and
+NPM-ext (`192.168.200.200`). No inbound WAN forwards.
 
-Use this when deploying from a cloned repository:
+Use the Git-backed Komodo procedure in [the production runbook](docs/production.md).
+The production file is [docker-compose.yml](docker-compose.yml).
+It pulls validated images; it does not build on the production host.
+Production cookies require HTTPS. Do not use a plain HTTP browser session for
+production uploads.
 
-```bash
-git clone https://github.com/techlotse-AI/TL-Logbook.git
-cd TL-Logbook
-cp .env.example .env
-docker compose up -d
+The unprivileged Nginx frontend is intentional: it bounds multipart request size
+before FastAPI spools files, limits upload rate/connections, supplies a proxy
+health endpoint, and resolves the application after replacement. The application
+has no published port and an internal Docker network.
+
+## Local validation
+
+Requires Docker Engine/Desktop with Linux containers and Docker Compose v2.
+From a POSIX shell in this checkout:
+
+```sh
+docker build --pull -t tl-logbook:test app
+docker build -f tests/Dockerfile -t tl-logbook:tests .
+docker build --pull --no-cache -t tl-logbook:web nginx
+docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 tl-logbook:tests
+export APP_IMAGE=tl-logbook:test WEB_IMAGE=tl-logbook:web HOST_BIND_IP=127.0.0.1 HOST_PORT=18082 COMPOSE_PROJECT_NAME=gs01-local
+docker compose -f docker-compose.yml -f compose.test.yml up -d --wait app web
+docker compose -f docker-compose.yml -f compose.test.yml run --rm smoke
+# Removes only this disposable test project's synthetic session data:
+docker compose -f docker-compose.yml -f compose.test.yml down --volumes
 ```
 
-Change `HOST_PORT` in `.env` if `8082` is already in use.
+`compose.test.yml` explicitly disables Secure cookies for loopback HTTP testing.
+Never select it in a production Komodo stack. The tests construct synthetic PDFs;
+no actual pilot records are stored in the repository.
 
-### Docker Hub Deployment
+## Usage and retention
 
-Use the published image directly:
+Upload an Electronic FOCA paper-logbook PDF, wait for processing, then inspect
+totals, aircraft tables and the map. Other PDF layouts and scanned images without
+extractable text may be rejected. The dashboard is approximate analytics.
+Use **Clear session** to delete the derived data when finished.
+The [usage draft](docs/ghost-blog-post-tl-logbook-dashboard-v1.md) describes the UI.
 
-```bash
-docker run -d \
-  --name tl-logbook-dashboard \
-  --restart unless-stopped \
-  -p 8082:8000 \
-  -e DATA_DIR=/data \
-  -e SESSION_TTL_SECONDS=86400 \
-  -e MAX_UPLOAD_BYTES=83886080 \
-  -v tl-logbook-dashboard-data:/data \
-  techlotse/tl-logbook-dashboard:latest
-```
+Raw PDFs are deleted when parsing finishes or fails. Summaries expire after
+24 hours from processing by default, including after application restart.
+Expired summaries are not served; physical cleanup is hourly and at startup.
+A stopped server cannot run cleanup. Session data and the cookie signing key
+live in the `session-data` volume. Keep one Uvicorn worker and one replica:
+state and concurrency coordination are in memory.
 
-Open `http://localhost:8082`.
-
-### Reverse Proxy
-
-Put the service behind your normal TLS reverse proxy for public hosting. Forward HTTPS traffic to the app or Nginx container and preserve standard proxy headers:
-
-- `Host`
-- `X-Forwarded-For`
-- `X-Forwarded-Proto`
-
-For the included Compose stack, the public entrypoint is the `web` service on `${HOST_PORT:-8082}`.
-
-The Compose deployment uses the published Docker Hub image, an unprivileged Nginx image, a dedicated project network, a read-only app filesystem, dropped Linux capabilities, `no-new-privileges`, `/tmp` tmpfs, and CPU/memory/PID limits.
+Leaflet is loaded from unpkg with SRI; map tiles are requested by the visitor's
+browser from CARTO. See `/legal`. No application Internet egress is required.
 
 ## Configuration
 
-| Variable | Default | Description |
+Copy [.env.example](.env.example) for the available Compose settings.
+
+| Variable | Default | Meaning |
 | --- | --- | --- |
-| `HOST_PORT` | `8082` | Host port exposed by the included Nginx service. |
-| `APP_IMAGE` | `techlotse/tl-logbook-dashboard:latest` | Image name used by Compose. |
-| `DATA_DIR` | `/data` | Container path for server-side session storage. |
-| `SESSION_TTL_SECONDS` | `86400` | Session data lifetime. Defaults to 24 hours. |
-| `MAX_UPLOAD_BYTES` | `83886080` | Max PDF upload size. Defaults to 80 MiB. |
+| HOST_BIND_IP / HOST_PORT | 192.168.111.11 / 8082 | Nginx host listener |
+| APP_IMAGE | techlotse/tl-logbook-dashboard:stable | Validated application release; digest recommended initially |
+| WEB_IMAGE | techlotse/tl-logbook-dashboard:nginx-stable | Patched, validated unprivileged Nginx; pin digest initially |
+| SESSION_TTL_SECONDS | 86400 | Summary retention after processing |
+| CLEANUP_INTERVAL_SECONDS | 3600 | Physical deletion interval |
+| MAX_UPLOAD_BYTES | 83886080 | 80 MiB PDF; Nginx request limit is 81 MiB including framing |
+| PARSE_TIMEOUT_SECONDS | 120 | Parser process timeout |
+| MAX_CONCURRENT_PARSES | 2 | Global parser and upload intake limits, per process |
+| MAX_SESSIONS | 500 | In-memory/persisted session capacity guard |
 
-## Session And Privacy Model
+Keep positive numeric limits. Raising the upload limit requires coordinated
+Nginx/NPM limits and tmpfs/memory sizing. Lowering it needs no Nginx change.
+`COOKIE_SECURE=true` is enforced in production Compose.
+`SESSION_SECRET` is optional for direct application use; normally a random key
+is generated in `/data/.session_secret` with mode 0600. Do not put it in Git.
 
-- Uploaded PDFs are stored per browser session in the `tl-logbook-dashboard-data` Docker volume.
-- A required HTTP-only session cookie keeps active users isolated.
-- The dashboard does not include analytics tracking or advertising cookies.
-- Users can clear their active session from the UI.
-- Runtime `data/` is gitignored for local development artifacts and should not be committed.
+## CI and publishing
 
-## Legal Hosting Notes
+[Production CI](.github/workflows/ci.yml) runs on every PR, every main push,
+manual dispatch and Monday at **03:23 UTC** (04:23 CET / 05:23 CEST).
+Native amd64 and arm64 jobs build both images with refreshed base images; scheduled and
+manual builds also disable the build cache.
 
-The app includes:
+Each architecture runs regression tests, an HTTP Compose smoke test, Bandit
+source scanning, pip-audit, repository secret/dependency scanning, production
+Dockerfile checks, and Trivy application/Nginx image scans. HIGH/CRITICAL image
+findings block publishing, including findings without a vendor fix.
+Full application/Nginx vulnerability reports and CycloneDX SBOMs are retained for
+30 days. No blanket vulnerability allowlist is present.
 
-- Red operational-use disclaimer near upload
-- Footer links to `/legal` and the Techlotse Impressum
-- Legal, privacy, cookie, retention, external-services, warranty, and license notices
+Publishing runs only for successful main-branch validation, after both
+architectures succeed. It loads the saved validated images rather than rebuilding.
+Docker Hub tags are:
+- `sha-<full-commit>-run-<run-id>-<attempt>-amd64` / `-arm64`
+- `sha-<full-commit>-run-<run-id>-<attempt>` (multi-platform)
+- `stable` and compatibility alias `latest` for the application
+- `sha-<full-commit>-run-<run-id>-<attempt>-nginx` and `nginx-stable` for Nginx, with `-amd64` / `-arm64` variants
 
-Review the copy for your exact hosting entity, jurisdiction, reverse proxy, logging, backup, and map-tile setup before public deployment.
+Unique tags are never reused by this workflow; administrators must still prevent
+manual overwrites. The published manifest digest is recorded in the run summary
+and a 90-day artifact. PRs cannot publish or use registry credentials.
 
-## Airport Coordinates
+Required GitHub Actions secrets: `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`.
+Use a token limited to pushing this image. No production credentials belong in CI.
+Dependabot checks app/test Python requirements, Docker base images and action
+pins weekly. GitHub releases remain informational version-tag notes; a tag push
+does not bypass image validation or promote a separate image.
 
-ICAO/IATA coordinates come from the `airportsdata` package. Custom `ZZZZ` places are resolved from logbook remarks such as:
+## Security and operations
 
-- `DEP: Rhino Park`
-- `ARR: Roodia Aero`
-- `zzzz - Roodia Aero Estate`
-
-Add more private strips in `app/logbook_parser.py` under `CUSTOM_LOCATIONS`.
-
-## Docker Hub Publishing
-
-The workflow in `.github/workflows/dockerhub-monthly.yml` builds and pushes `techlotse/tl-logbook-dashboard`.
-
-It runs:
-
-- On pushes to `main`
-- On version tags like `v1.0.0`
-- Monthly on the first day of the month
-- Manually through `workflow_dispatch`
-
-Set these GitHub repository secrets:
-
-- `DOCKERHUB_USERNAME`
-- `DOCKERHUB_TOKEN`
-
-The Dockerfile uses `python:slim` rather than a pinned base tag. The scheduled build uses `pull: true` and no cache so the image picks up current upstream base-image security updates on each monthly run.
-
-Before Docker Hub login and push, the workflow builds a local image and runs Trivy against both the repository and container image. The publish job fails on fixable `CRITICAL` vulnerabilities, secret findings, or configuration misconfigurations.
-
-## Container Security
-
-Security checks are handled with Trivy in `.github/workflows/security-scan.yml`.
-
-It runs:
-
-- On pull requests
-- On pushes to `main`
-- Weekly on Monday
-- Manually through `workflow_dispatch`
-
-The workflow scans:
-
-- Repository dependencies, secrets, Dockerfile, Compose, and config
-- A freshly built local container image
-- The published `docker.io/techlotse/tl-logbook-dashboard:latest` image on scheduled/manual runs
-
-Reports are uploaded as GitHub Actions artifacts for 30 days and cover both `HIGH` and `CRITICAL` findings. The enforcement gate fails the build only on fixable `CRITICAL` findings, while ignoring unfixed vulnerabilities to avoid blocking on issues with no upstream remediation.
-
-Run equivalent local checks before pushing:
-
-```bash
-docker compose build
-trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 .
-trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 techlotse/tl-logbook-dashboard:latest
-```
-
-## Release
-
-Current version: `v1.3.0`
-
-Releases are cut by pushing a semver tag. Update `VERSION` and `CHANGELOG.md`, then:
-
-```bash
-git tag v1.3.0
-git push origin main --tags
-```
-
-Pushing a `v*.*.*` tag triggers two workflows automatically:
-
-- `release.yml` publishes a GitHub release with generated notes.
-- `dockerhub-monthly.yml` builds, scans, and pushes the matching Docker Hub tags.
+See [security review](docs/security-review.md) for findings and residual risks,
+and [production runbook](docs/production.md) for backup, updates and rollback.
+A successful build is not proof of deployment or a completed security sign-off.
+No production deployment is performed by the workflows.
 
 ## License
 
-Personal use only. See [LICENSE](LICENSE).
+Personal use only; see [LICENSE](LICENSE). Hosting/publishing is restricted to
+the owner or separately authorized operators. Preserve the operational disclaimer.
