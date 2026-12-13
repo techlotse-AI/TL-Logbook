@@ -443,19 +443,8 @@ def dashboard(request: Request) -> dict[str, Any]:
 
 
 def run_parser_subprocess(state: SessionState, pdf_path: Path, out_path: Path, filename: str) -> None:
-    # Parse in a disposable child process: a crafted PDF cannot pin this
-    # process's CPU past the timeout. It shares the container UID/filesystem;
-    # a subprocess is NOT a security boundary between sessions.
-    command = [
-        sys.executable,
-        str(APP_DIR / "logbook_parser.py"),
-        str(pdf_path),
-        "--output",
-        str(out_path),
-        "--source-filename",
-        filename,
-        "--progress",
-    ]
+    # Only the relay sees session paths. Native PDF code runs in the offline worker.
+    command = [sys.executable, str(APP_DIR / "parser_client.py"), str(pdf_path), str(out_path), filename]
     timed_out = threading.Event()
 
     proc = subprocess.Popen(

@@ -30,7 +30,7 @@ The app container uses an internal Docker network without Internet access.
    `nginx/nginx-unprivileged`, not the historical `nginxinc` namespace.
 5. Confirm sufficient disk for Docker images, logs and the session volume;
    monitor usage. MAX_SESSIONS is not a filesystem byte quota. Reserve at least
-   2 GiB RAM for this stack plus host/agent overhead and test representative PDFs.
+   3 GiB RAM for this stack plus host/agent overhead and test representative PDFs.
 6. In UniFi, permit NPM-ext `192.168.200.200 -> 192.168.111.11 TCP 8082`
    and use existing trusted management relationships for Komodo Periphery.
    Test blocked access from unauthorized zones and from the agent sandbox.
@@ -64,9 +64,12 @@ was not inspected; field labels below follow current upstream documentation.
    alerts ON, and deployment webhooks OFF. Save and inspect the rendered Compose.
    Confirm only web publishes a host port; no Docker socket or host paths are
    mounted except the read-only Git-sourced Nginx configuration.
-6. With deployment approval, Pull/Deploy the stack. Both services must become
+6. With deployment approval, Pull/Deploy the stack. All three services must become
    healthy. The named volume is `tl-logbook-dashboard_session-data`; Docker
    initializes it from the image's /data directory owned by UID/GID 10001.
+   The parser uses the same APP_IMAGE digest, a private tmpfs and a separate
+   parser-socket volume. Verify its network mode is none and its only named
+   mount is /run/logbook. An API-only container restart reconnects via that socket.
    Never use `down --volumes` on production for routine updates.
 
 ## NPM-ext and Cloudflare (operator approval required)

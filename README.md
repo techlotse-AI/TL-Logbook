@@ -26,7 +26,10 @@ production uploads.
 The unprivileged Nginx frontend is intentional: it bounds multipart request size
 before FastAPI spools files, limits upload rate/connections, supplies a proxy
 health endpoint, and resolves the application after replacement. The application
-has no published port and an internal Docker network.
+has no published port and an internal Docker network. The separate parser service
+runs the same validated application image with networking disabled. Each job receives
+only PDF bytes over a private Unix socket and reads its input from an anonymous
+temporary file. The API alone mounts session data and holds the signing key.
 
 ## Local validation
 
@@ -118,8 +121,10 @@ and a 90-day artifact. PRs cannot publish or use registry credentials.
 Required GitHub Actions secrets: `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`.
 Use a token limited to pushing this image. No production credentials belong in CI.
 Dependabot checks app/test Python requirements, Docker base images and action
-pins weekly. GitHub releases remain informational version-tag notes; a tag push
-does not bypass image validation or promote a separate image.
+pins weekly. When a merge advances VERSION, successful main publication automatically
+promotes the validated manifests to the version tag and its `-nginx` counterpart.
+The matching GitHub release records the immutable digest pair, release notes and CI
+run. A weekly rebuild refreshes stable tags. Versioned releases keep their digests.
 
 ## Security and operations
 
