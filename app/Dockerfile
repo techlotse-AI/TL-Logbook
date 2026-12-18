@@ -1,4 +1,4 @@
-FROM python:3.14-slim-trixie AS build
+FROM python:3.15-slim-trixie AS build
 WORKDIR /build
 COPY requirements.txt .
 RUN pip install --no-cache-dir --no-compile --only-binary=:all: -r requirements.txt \
